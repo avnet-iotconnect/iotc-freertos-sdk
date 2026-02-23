@@ -146,7 +146,7 @@ int iotconnect_sdk_init(IotConnectCustomMQTTConfig *custom_mqtt_config) {
 		if ((ret = run_http_identity(config.connection_type, config.cpid, config.env, config.duid))
 				!= 0) {
 			IOTCL_ERROR(ret, "Failed to perform http identity");
-			return -1;
+			return ret;
 		}
 
 		IOTCL_INFO("IOTC: Discovery complete");
@@ -249,9 +249,8 @@ static int run_http_identity(IotConnectConnectionType connection_type, const cha
 		const char *duid) {
 	IotclDraUrlContext discovery_url = { 0 };
 	IotclDraUrlContext identity_url = { 0 };
-	IotclClientConfig config;
 	IotConnectHttpResponse http_response;
-	int status;
+	int status = IOTCL_SUCCESS;
 
 	IOTCL_INFO("IOTC: Performing discovery...");
 
@@ -294,40 +293,51 @@ static int run_http_identity(IotConnectConnectionType connection_type, const cha
             status =  IOTCL_ERR_BAD_VALUE;
     }
 
-    if (status == 0) {
+    if (status == IOTCL_SUCCESS) {
         // run HTTP GET with your http client with application/json content type
-        iotconnect_https_request(&http_response, iotcl_dra_url_get_hostname(&discovery_url),
-                                 iotcl_dra_url_get_url(&discovery_url));
+        status = iotconnect_https_request(&http_response, iotcl_dra_url_get_hostname(&discovery_url),
+                                          iotcl_dra_url_get_url(&discovery_url));
+    }
 
+    if (status == IOTCL_SUCCESS) {
 	    // parse the REST API base URL from discovery response
-	    iotcl_dra_discovery_parse(&identity_url, 0, http_response.data);
+	    status = iotcl_dra_discovery_parse(&identity_url, 0, http_response.data);
+    }
 
-	    // build  the actual identity API REST url on top of the base URL
-	    iotcl_dra_identity_build_url(&identity_url, duid);
+    if (status == IOTCL_SUCCESS) {
+	    // build the identity API REST url on top of the base URL
+	    status = iotcl_dra_identity_build_url(&identity_url, duid);
+    }
 
+    if (status == IOTCL_SUCCESS) {
 	    char *host_name = iotcl_dra_url_get_hostname(&identity_url);
 
-	    // run HTTP GET with your http client with application/json content type
-	    if(host_name) {
-			iotconnect_https_request(&http_response,
+	    if( host_name == NULL ) {
+	    	status = IOTCL_ERR_MISSING_VALUE;
+	    	IOTCL_ERROR(status, "Identity URL host was not available after discovery.");
+	    } else {
+	    	// run HTTP GET with your http client with application/json content type
+			status = iotconnect_https_request(&http_response,
 					iotcl_dra_url_get_hostname(&identity_url),
 					iotcl_dra_url_get_url(&identity_url));
-
-			// pass the body of the response to configure the MQTT library
-			iotcl_dra_identity_configure_library_mqtt(http_response.data);
-
-			// from here on you can call iotcl_mqtt_get_config() and use the iotcl mqtt functions
-
-			if (connection_type == IOTC_CT_AWS && iotcl_mqtt_get_config()->username) {
-				// workaround for identity returning username for AWS.
-				// https://awspoc.iotconnect.io/support-info/2024036163515369
-				iotcl_free(iotcl_mqtt_get_config()->username);
-				iotcl_mqtt_get_config()->username = NULL;
-			}
 	    }
-	    iotcl_dra_url_deinit(&discovery_url);
-	    iotcl_dra_url_deinit(&identity_url);
     }
+
+    if (status == IOTCL_SUCCESS) {
+		// pass the body of the response to configure the MQTT library
+		status = iotcl_dra_identity_configure_library_mqtt(http_response.data);
+    }
+
+	// From here on, iotcl_mqtt_get_config() can be used if discovery/identity succeeded.
+	if ((status == IOTCL_SUCCESS) && (connection_type == IOTC_CT_AWS) && iotcl_mqtt_get_config()->username) {
+		// workaround for identity returning username for AWS.
+		// https://awspoc.iotconnect.io/support-info/2024036163515369
+		iotcl_free(iotcl_mqtt_get_config()->username);
+		iotcl_mqtt_get_config()->username = NULL;
+	}
+
+	iotcl_dra_url_deinit(&discovery_url);
+	iotcl_dra_url_deinit(&identity_url);
 
 	if (response_buffer != NULL) {
 		free(response_buffer);
