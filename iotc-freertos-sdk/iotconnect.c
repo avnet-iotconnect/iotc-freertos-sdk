@@ -71,6 +71,10 @@ static int run_http_identity(IotConnectConnectionType connection_type, const cha
                              const char *duid);
 static int iotconnect_https_request(IotConnectHttpResponse *response,
 		const char *host_name, const char *url);
+static const char *get_aws_discovery_env( const char *env,
+                                          char **allocated_env );
+
+#define AWS_DISCOVERY_PF_QUERY    "pf=aws"
 
 
 /* @brief   Pre-initialization of SDK's configuration and return pointer to it.
@@ -193,6 +197,47 @@ void iotconnect_sdk_deinit(void) {
 	// TODO: perform any deinitialization
 }
 
+static const char *get_aws_discovery_env( const char *env,
+                                          char **allocated_env )
+{
+    const char *query_separator = NULL;
+    size_t env_len = 0;
+    size_t sep_len = 0;
+    size_t pf_len = 0;
+    char *env_with_pf = NULL;
+
+    *allocated_env = NULL;
+
+    if( ( env == NULL ) || ( strstr( env, "pf=" ) != NULL ) )
+    {
+        return env;
+    }
+
+    query_separator = ( strchr( env, '?' ) != NULL ) ? "&" : "?";
+    env_len = strlen( env );
+    sep_len = strlen( query_separator );
+    pf_len = strlen( AWS_DISCOVERY_PF_QUERY );
+
+    env_with_pf = malloc( env_len + sep_len + pf_len + 1 );
+
+    if( env_with_pf == NULL )
+    {
+        IOTCL_WARN( IOTCL_ERR_OUT_OF_MEMORY,
+                    "Out of memory while appending '%s' to discovery env. Retrying without it.",
+                    AWS_DISCOVERY_PF_QUERY );
+        return env;
+    }
+
+    memcpy( env_with_pf, env, env_len );
+    memcpy( env_with_pf + env_len, query_separator, sep_len );
+    memcpy( env_with_pf + env_len + sep_len, AWS_DISCOVERY_PF_QUERY, pf_len );
+    env_with_pf[ env_len + sep_len + pf_len ] = '\0';
+
+    *allocated_env = env_with_pf;
+
+    return env_with_pf;
+}
+
 
 /* @brief	Send a discovery and identity HTTP Get request to populate config fields.
  *
@@ -219,12 +264,25 @@ static int run_http_identity(IotConnectConnectionType connection_type, const cha
 
     switch (connection_type) {
         case IOTC_CT_AWS:
-            status = iotcl_dra_discovery_init_url_aws(&discovery_url, cpid, env);
+        {
+            char *allocated_env = NULL;
+            const char *aws_discovery_env = get_aws_discovery_env( env, &allocated_env );
+            status = iotcl_dra_discovery_init_url_with_host(
+                    &discovery_url,
+                    (char *) IOTCONFIG_DISCOVERY_HOST_AWS,
+                    cpid,
+                    aws_discovery_env);
 
             if (IOTCL_SUCCESS == status) {
                 IOTCL_INFO("Using AWS discovery URL %s\n", iotcl_dra_url_get_url(&discovery_url));
             }
+
+            if( allocated_env != NULL )
+            {
+                free( allocated_env );
+            }
             break;
+        }
         case IOTC_CT_AZURE:
             status = iotcl_dra_discovery_init_url_azure(&discovery_url, cpid, env);
             if (IOTCL_SUCCESS == status) {
@@ -305,5 +363,3 @@ static int iotconnect_https_request(IotConnectHttpResponse *response,
 
 	return 0;
 }
-
-
